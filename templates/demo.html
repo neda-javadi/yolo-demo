@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111c1a">
+  <title>دموی تشخیص اشیا | YOLO</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111c1a; color: #eaf6ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    main { width: min(44rem, 100% - 2rem); margin: auto; padding: clamp(1.5rem, 5vw, 3rem) 0; }
+    header { margin-bottom: 1.5rem; }
+    .model { font: 600 .78rem system-ui; color: #a6e8bb; letter-spacing: .08em; }
+    h1 { font-size: clamp(1.65rem, 6vw, 2.65rem); margin: .45rem 0; }
+    p { color: #b7cac0; line-height: 1.65; margin: .5rem 0; }
+    .preview { display: grid; place-items: center; min-height: 12rem; overflow: hidden; margin: 1.25rem 0 1rem;
+               border: 1px solid #3f5e51; border-radius: 1rem; background: #192823; text-align: center; }
+    .preview p { padding: 1rem; }
+    .preview img { display: block; width: 100%; max-height: 60vh; object-fit: contain; }
+    .controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: .65rem; }
+    button { font: inherit; font-weight: 650; border: 1px solid #547565; border-radius: .7rem;
+             padding: .7rem; min-height: 3rem; cursor: pointer; color: inherit; background: #263d34; }
+    button:first-child { color: #10251a; background: #a6e8bb; border-color: #a6e8bb; }
+    button:last-child { grid-column: 1 / -1; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+    button:disabled { opacity: .55; cursor: default; }
+    .hint { font-size: .9rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="model" dir="ltr">YOLOv3 TINY</span>
+      <h1>تشخیص اشیا با دوربین</h1>
+      <p>عکس بگیر یا دوربین رو روشن کن تا کادر اشیای شناسایی‌شده رو ببینی.</p>
+    </header>
+    <div class="preview">
+      <p id="placeholder">نتیجهٔ تشخیص اینجا نمایش داده می‌شه.</p>
+      <img id="result" alt="تصویر با کادر اشیای شناسایی‌شده" hidden>
+      <video id="video" autoplay playsinline muted hidden></video>
+    </div>
+    <div class="controls">
+      <button id="take" type="button">عکس بگیر</button>
+      <button id="choose" type="button">انتخاب از گالری</button>
+      <button id="live" type="button">شروع دوربین زنده</button>
+    </div>
+    <p id="hint" class="hint" hidden>روی شبکهٔ محلی از «عکس بگیر» استفاده کن. حالت زنده روی HTTPS فعال می‌شه.</p>
+    <p id="status" role="status" aria-live="polite"></p>
+    <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+    <input id="gallery" type="file" accept="image/*" hidden>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const take = byId('take');
+    const choose = byId('choose');
+    const live = byId('live');
+    const video = byId('video');
+    const result = byId('result');
+    const status = byId('status');
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    const canStream = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
+    const number = new Intl.NumberFormat('fa');
+    let stream = null;
+    let cameraVersion = 0;
+    let activeRequest = null;
+    let nextFrame = null;
+    let resultUrl = null;
+
+    if (!canStream) {
+      live.hidden = true;
+      byId('hint').hidden = false;
+    }
+
+    function asJpeg(image, width, height) {
+      const scale = Math.min(1, 768 / Math.max(width, height));
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      return new Promise((resolve, reject) => canvas.toBlob(
+        (blob) => blob ? resolve(blob) : reject(new Error('آماده کردن تصویر ممکن نبود.')), 'image/jpeg', .83));
+    }
+
+    async function sendFrame(blob, signal) {
+      const response = await fetch('/detect', {method: 'POST', body: blob, signal});
+      if (!response.ok) throw new Error('تشخیص انجام نشد. یک عکس دیگه امتحان کن.');
+      const image = await response.blob();
+      if (signal.aborted) return;
+      if (resultUrl) URL.revokeObjectURL(resultUrl);
+      resultUrl = URL.createObjectURL(image);
+      result.src = resultUrl;
+      result.hidden = false;
+      byId('placeholder').hidden = true;
+      const count = Number(response.headers.get('X-Detections'));
+      status.textContent = count ? `${number.format(count)} شیء شناسایی شد.` : 'شیئی پیدا نشد. نور یا زاویه رو عوض کن.';
+    }
+
+    function stopCamera() {
+      cameraVersion += 1;
+      clearTimeout(nextFrame);
+      activeRequest?.abort();
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = null;
+      video.srcObject = null;
+      live.textContent = 'شروع دوربین زنده';
+    }
+
+    async function processLive(version) {
+      if (!stream || version !== cameraVersion) return;
+      const controller = new AbortController();
+      activeRequest = controller;
+      try {
+        if (video.readyState >= 2) {
+          const blob = await asJpeg(video, video.videoWidth, video.videoHeight);
+          if (!controller.signal.aborted) await sendFrame(blob, controller.signal);
+        }
+        if (version === cameraVersion) nextFrame = setTimeout(() => processLive(version), 250);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        stopCamera();
+        status.textContent = error.message;
+      }
+    }
+
+    live.addEventListener('click', async () => {
+      if (stream) {
+        stopCamera();
+        status.textContent = 'دوربین خاموش شد.';
+        return;
+      }
+      const version = ++cameraVersion;
+      live.disabled = true;
+      status.textContent = 'در حال باز کردن دوربین…';
+      try {
+        const camera = await navigator.mediaDevices.getUserMedia({audio: false,
+          video: {facingMode: {ideal: 'environment'}, width: {ideal: 640}, height: {ideal: 480}}});
+        if (version !== cameraVersion) {
+          camera.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        stream = camera;
+        video.srcObject = camera;
+        await video.play();
+        if (version !== cameraVersion) return;
+        live.textContent = 'توقف دوربین زنده';
+        processLive(version);
+      } catch {
+        if (version === cameraVersion) {
+          stopCamera();
+          status.textContent = 'دوربین باز نشد. دسترسی دوربین رو بررسی کن یا عکس انتخاب کن.';
+        }
+      } finally {
+        live.disabled = false;
+      }
+    });
+
+    async function processFile(input) {
+      const file = input.files?.[0];
+      input.value = '';
+      if (!file) return;
+      stopCamera();
+      const controller = new AbortController();
+      activeRequest = controller;
+      const fileUrl = URL.createObjectURL(file);
+      status.textContent = 'در حال تشخیص…';
+      try {
+        const image = new Image();
+        image.src = fileUrl;
+        try { await image.decode(); } catch { throw new Error('این عکس باز نشد. یک عکس JPEG یا PNG انتخاب کن.'); }
+        if (controller.signal.aborted) return;
+        const blob = await asJpeg(image, image.naturalWidth, image.naturalHeight);
+        if (!controller.signal.aborted) await sendFrame(blob, controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) status.textContent = error.message;
+      } finally {
+        URL.revokeObjectURL(fileUrl);
+      }
+    }
+
+    take.addEventListener('click', () => byId('photo').click());
+    choose.addEventListener('click', () => byId('gallery').click());
+    byId('photo').addEventListener('change', (event) => processFile(event.target));
+    byId('gallery').addEventListener('change', (event) => processFile(event.target));
+    window.addEventListener('pagehide', stopCamera);
+  </script>
+</body>
+</html>
