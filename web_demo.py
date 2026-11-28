@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
@@ -14,6 +15,9 @@ ROOT = Path(__file__).resolve().parent
 MAX_REQUEST = 5 * 1024 * 1024
 CONFIDENCE = 0.38
 WEIGHTS = ROOT / "cfg" / "yolov3-tiny.weights"
+PROPS_GRAPH = ROOT / "cfg" / "open-images.pb"
+PROPS_CONFIG = ROOT / "cfg" / "open-images.pbtxt"
+PROP_LABELS = {11: ("Toy", 0.38), 29: ("Doll", 0.21), 318: ("Mirror", 0.28), 575: ("Teddy bear", 0.32)}
 
 if not WEIGHTS.is_file():
     raise SystemExit(f"Model weights are missing: {WEIGHTS}")
@@ -96,6 +100,34 @@ def draw_objects(frame, objects):
                     font, 0.55, (45, 17, 72), 1, cv2.LINE_AA)
 
 
+@lru_cache(maxsize=1)
+def props_model():
+    return cv2.dnn.readNetFromTensorflow(str(PROPS_GRAPH), str(PROPS_CONFIG))
+
+
+def find_props(frame):
+    height, width = frame.shape[:2]
+    blob = cv2.dnn.blobFromImage(frame, size=(300, 300), swapRB=True)
+    with model_lock:
+        model = props_model()
+        model.setInput(blob)
+        detections = model.forward().reshape(-1, 7)
+
+    objects = []
+    for detection in detections:
+        label = PROP_LABELS.get(int(detection[1]))
+        confidence = float(detection[2])
+        if label is None or confidence < label[1]:
+            continue
+        left = max(0, round(float(detection[3]) * width))
+        top = max(0, round(float(detection[4]) * height))
+        right = min(width - 1, round(float(detection[5]) * width))
+        bottom = min(height - 1, round(float(detection[6]) * height))
+        if right > left and bottom > top:
+            objects.append(([left, top, right - left, bottom - top], label[0], confidence))
+    return objects
+
+
 @app.get("/")
 def index():
     return render_template("demo.html")
@@ -103,6 +135,9 @@ def index():
 
 @app.post("/detect")
 def detect():
+    use_props = request.args.get("target") == "props"
+    if use_props and not (PROPS_GRAPH.is_file() and PROPS_CONFIG.is_file()):
+        abort(503)
     if request.mimetype not in {"image/jpeg", "image/png", "image/webp"}:
         abort(415)
     payload = request.get_data(cache=False)
@@ -123,7 +158,7 @@ def detect():
         frame = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))),
                            interpolation=cv2.INTER_AREA)
 
-    objects = find_objects(frame, 320 if live_mode else 416)
+    objects = find_props(frame) if use_props else find_objects(frame, 320 if live_mode else 416)
     if live_mode:
         height, width = frame.shape[:2]
         response = jsonify(detections=[

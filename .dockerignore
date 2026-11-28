@@ -2,6 +2,7 @@
 !Dockerfile
 !requirements.txt
 !web_demo.py
+!prepare_demo_model.py
 !coco.names
 !cfg/
 !cfg/yolov3-tiny.cfg
