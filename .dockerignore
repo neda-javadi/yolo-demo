@@ -6,5 +6,6 @@
 !coco.names
 !cfg/
 !cfg/yolov3-tiny.cfg
+!cfg/open-images.labels.json
 !templates/
 !templates/demo.html

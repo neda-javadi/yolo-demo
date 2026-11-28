@@ -38,15 +38,15 @@
 <body>
   <main>
     <header>
-      <span class="model" dir="ltr">YOLOv3 TINY</span>
+      <span class="model" dir="ltr">YOLO + OPEN IMAGES</span>
       <h1>تشخیص اشیا با دوربین</h1>
       <p class="credit">ساختهٔ <strong>ندا جوادی</strong></p>
       <p>عکس بگیر یا دوربین رو روشن کن تا کادر اشیای شناسایی‌شده رو ببینی.</p>
     </header>
     <label class="mode" for="target">حالت تشخیص
       <select id="target">
-        <option value="general">اشیای روزمره (YOLO)</option>
-        <option value="props">عروسک و آینه</option>
+        <option value="expanded"{% if expanded_available %} selected{% else %} disabled{% endif %}>تشخیص گسترده · ۶۰۱ دسته</option>
+        <option value="general"{% if not expanded_available %} selected{% endif %}>تشخیص سریع (YOLO)</option>
       </select>
     </label>
     <div class="preview">
@@ -114,7 +114,7 @@
     async function sendPhoto(blob, signal) {
       const selectedTarget = target.value;
       const response = await fetch(`/detect?target=${selectedTarget}`, {method: 'POST', body: blob, signal});
-      if (response.status === 503) throw new Error('مدل عروسک و آینه هنوز آماده نیست. حالت اشیای روزمره رو امتحان کن.');
+      if (response.status === 503) throw new Error('مدل گسترده هنوز آماده نیست. «تشخیص سریع» رو امتحان کن.');
       if (!response.ok) throw new Error('تشخیص انجام نشد. یک عکس دیگه امتحان کن.');
       const image = await response.blob();
       if (signal.aborted || selectedTarget !== target.value) return;
@@ -187,7 +187,7 @@
           if (version !== cameraVersion || selectedTarget !== target.value) return;
           if (response.status === 503) {
             stopCamera();
-            status.textContent = 'مدل عروسک و آینه هنوز آماده نیست. حالت اشیای روزمره رو امتحان کن.';
+            status.textContent = 'مدل گسترده هنوز آماده نیست. «تشخیص سریع» رو امتحان کن.';
             return;
           }
           if (!response.ok) throw new Error('Live detection failed');

@@ -1,6 +1,6 @@
 # YOLO Webcam
 
-The desktop app (`main.py`) uses OpenCV and YOLOv3. The browser demo uses YOLOv3 Tiny so it can process photos more quickly on a CPU.
+The desktop app (`main.py`) uses OpenCV and YOLOv3. The browser demo offers Open Images MobileNet SSD for broader detection and YOLOv3 Tiny for faster detection on a CPU.
 
 ## Demo on a phone
 
@@ -15,7 +15,7 @@ $env:HOST = '0.0.0.0'
 
 Keep PowerShell open. Connect the phone to the same Wi-Fi network and open `http://<PC-Wi-Fi-IPv4>:8000` in the phone browser. Use **عکس بگیر** to take a photo or **انتخاب از گالری** to choose one. Live preview requires HTTPS on a phone. The web app reads `cfg/yolov3-tiny.weights`.
 
-Choose **عروسک و آینه** for dolls and mirrors. It uses an Open Images MobileNet SSD detector; the default **اشیای روزمره (YOLO)** mode uses the original YOLO model. Run the preparation command once to download the extra model for local use. The Docker build prepares it automatically.
+**تشخیص گسترده** is the default when the Open Images model is installed. It enables all 601 labels from TensorFlow's Open Images V4 label map, including dolls and mirrors. **تشخیص سریع (YOLO)** uses the original YOLO model. Run the preparation command once to download the extra model for local use. The Docker build prepares it automatically.
 
 ## Demo with a Railway link
 
