@@ -6,19 +6,19 @@ os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "24000000")
 
 import cv2
 import numpy as np
-from flask import Flask, abort, make_response, render_template, request
+from flask import Flask, abort, jsonify, make_response, render_template, request
 from waitress import serve
 
 
 ROOT = Path(__file__).resolve().parent
 MAX_REQUEST = 5 * 1024 * 1024
-CONFIDENCE = 0.25
+CONFIDENCE = 0.38
 WEIGHTS = ROOT / "cfg" / "yolov3-tiny.weights"
 
 if not WEIGHTS.is_file():
     raise SystemExit(f"Model weights are missing: {WEIGHTS}")
 
-labels = (ROOT / "coco.names").read_text(encoding="utf-8").splitlines()
+labels = (ROOT / "coco.names").read_text(encoding="utf-8").strip().splitlines()
 cv2.setNumThreads(2)
 model = cv2.dnn.readNetFromDarknet(str(ROOT / "cfg" / "yolov3-tiny.cfg"), str(WEIGHTS))
 output_layers = model.getUnconnectedOutLayersNames()
@@ -28,9 +28,25 @@ app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST
 
 
-def annotate(frame):
+def contained_fraction(box, other):
+    left, top, width, height = box
+    other_left, other_top, other_width, other_height = other
+    overlap_width = max(0, min(left + width, other_left + other_width) - max(left, other_left))
+    overlap_height = max(0, min(top + height, other_top + other_height) - max(top, other_top))
+    return overlap_width * overlap_height / (width * height)
+
+
+def find_objects(frame, input_size):
     height, width = frame.shape[:2]
-    blob = cv2.dnn.blobFromImage(frame, 1 / 255, (320, 320), swapRB=True)
+    scale = input_size / max(height, width)
+    scaled_width = max(1, round(width * scale))
+    scaled_height = max(1, round(height * scale))
+    pad_left = (input_size - scaled_width) // 2
+    pad_top = (input_size - scaled_height) // 2
+    resized = cv2.resize(frame, (scaled_width, scaled_height), interpolation=cv2.INTER_LINEAR)
+    padded = np.full((input_size, input_size, 3), 127, dtype=np.uint8)
+    padded[pad_top:pad_top + scaled_height, pad_left:pad_left + scaled_width] = resized
+    blob = cv2.dnn.blobFromImage(padded, 1 / 255, swapRB=True)
     with model_lock:
         model.setInput(blob)
         outputs = model.forward(output_layers)
@@ -45,31 +61,39 @@ def annotate(frame):
                 continue
 
             center_x, center_y, box_width, box_height = detection[:4]
-            left = max(0, int((center_x - box_width / 2) * width))
-            top = max(0, int((center_y - box_height / 2) * height))
-            right = min(width - 1, int((center_x + box_width / 2) * width))
-            bottom = min(height - 1, int((center_y + box_height / 2) * height))
+            left = max(0, round(((center_x - box_width / 2) * input_size - pad_left) * width / scaled_width))
+            top = max(0, round(((center_y - box_height / 2) * input_size - pad_top) * height / scaled_height))
+            right = min(width - 1, round(((center_x + box_width / 2) * input_size - pad_left) * width / scaled_width))
+            bottom = min(height - 1, round(((center_y + box_height / 2) * input_size - pad_top) * height / scaled_height))
             if right > left and bottom > top:
                 groups.setdefault(class_id, []).append(([left, top, right - left, bottom - top], confidence))
 
-    count = 0
-    color = (82, 224, 111)
+    objects = []
     for class_id, detections in groups.items():
         boxes, scores = zip(*detections)
         indices = cv2.dnn.NMSBoxes(list(boxes), list(scores), CONFIDENCE, 0.35)
-        for index in np.asarray(indices, dtype=int).ravel():
-            left, top, box_width, box_height = boxes[index]
-            label = f"{labels[class_id]} {scores[index]:.0%}"
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            text_size, baseline = cv2.getTextSize(label, font, 0.55, 1)
-            label_bottom = max(top, text_size[1] + baseline + 6)
-            cv2.rectangle(frame, (left, top), (left + box_width, top + box_height), color, 2)
-            cv2.rectangle(frame, (left, label_bottom - text_size[1] - baseline - 6),
-                          (left + text_size[0] + 8, label_bottom), color, -1)
-            cv2.putText(frame, label, (left + 4, label_bottom - baseline - 2),
-                        font, 0.55, (15, 32, 23), 1, cv2.LINE_AA)
-            count += 1
-    return count
+        kept = []
+        for index in sorted(np.asarray(indices, dtype=int).ravel(), key=scores.__getitem__, reverse=True):
+            box = boxes[index]
+            if any(contained_fraction(box, previous) >= 0.9 for previous in kept):
+                continue
+            kept.append(box)
+            objects.append((box, labels[class_id], scores[index]))
+    return objects
+
+
+def draw_objects(frame, objects):
+    color = (190, 123, 250)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for (left, top, box_width, box_height), name, confidence in objects:
+        label = f"{name} {confidence:.0%}"
+        text_size, baseline = cv2.getTextSize(label, font, 0.55, 1)
+        label_bottom = max(top, text_size[1] + baseline + 6)
+        cv2.rectangle(frame, (left, top), (left + box_width, top + box_height), color, 2)
+        cv2.rectangle(frame, (left, label_bottom - text_size[1] - baseline - 6),
+                      (left + text_size[0] + 8, label_bottom), color, -1)
+        cv2.putText(frame, label, (left + 4, label_bottom - baseline - 2),
+                    font, 0.55, (45, 17, 72), 1, cv2.LINE_AA)
 
 
 @app.get("/")
@@ -92,13 +116,25 @@ def detect():
     if frame is None:
         abort(400)
 
+    live_mode = request.args.get("mode") == "live"
     height, width = frame.shape[:2]
-    scale = min(1, 768 / max(height, width))
+    scale = min(1, (384 if live_mode else 768) / max(height, width))
     if scale < 1:
         frame = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))),
                            interpolation=cv2.INTER_AREA)
 
-    count = annotate(frame)
+    objects = find_objects(frame, 320 if live_mode else 416)
+    if live_mode:
+        height, width = frame.shape[:2]
+        response = jsonify(detections=[
+            {"box": [left / width, top / height, box_width / width, box_height / height],
+             "label": name, "confidence": round(confidence * 100)}
+            for (left, top, box_width, box_height), name, confidence in objects
+        ])
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    draw_objects(frame, objects)
     success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if not success:
         abort(500)
@@ -106,7 +142,7 @@ def detect():
     response.headers.update({
         "Content-Type": "image/jpeg",
         "Cache-Control": "no-store",
-        "X-Detections": str(count),
+        "X-Detections": str(len(objects)),
     })
     return response
 

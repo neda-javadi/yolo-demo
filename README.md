@@ -12,8 +12,8 @@ $env:HOST = '0.0.0.0'
 .\venv\Scripts\python.exe .\web_demo.py
 ```
 
-Keep PowerShell open. Connect the phone to the same Wi-Fi network and open `http://<PC-Wi-Fi-IPv4>:8000` in the phone browser. Use **عکس بگیر** to take a photo or **انتخاب از گالری** to choose one. The web app reads `cfg/yolov3-tiny.weights`.
+Keep PowerShell open. Connect the phone to the same Wi-Fi network and open `http://<PC-Wi-Fi-IPv4>:8000` in the phone browser. Use **عکس بگیر** to take a photo or **انتخاب از گالری** to choose one. Live preview requires HTTPS on a phone. The web app reads `cfg/yolov3-tiny.weights`.
 
 ## Demo with a Railway link
 
-Push the web demo files to GitHub and deploy that repository to Railway. The `Dockerfile` installs the web dependencies and downloads the model weights, so the `.weights` files can stay out of Git. The service listens on Railway's `PORT`. Create a public domain using **Settings → Networking → Generate Domain**. Open the HTTPS domain on the phone to use **شروع دوربین زنده**. Photos and live frames are processed in memory.
+Push the web demo files to GitHub and deploy that repository to Railway. The `Dockerfile` installs the web dependencies and downloads the model weights, so the `.weights` files can stay out of Git. The service listens on Railway's `PORT`. Create a public domain using **Settings → Networking → Generate Domain**. Open the HTTPS domain directly in Safari or Chrome, tap **شروع دوربین زنده**, and allow camera access when prompted. Photos and live frames are processed in memory.

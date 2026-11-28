@@ -3,28 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111c1a">
-  <title>دموی تشخیص اشیا | YOLO</title>
+  <meta name="theme-color" content="#fff0f7">
+  <title>دموی تشخیص اشیا | ندا جوادی</title>
   <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111c1a; color: #eaf6ef; }
+    :root { color-scheme: light; font-family: system-ui, sans-serif; background: #fff0f7; color: #451735; }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at top, #ffdbef, #fff7fb 65%); }
     main { width: min(44rem, 100% - 2rem); margin: auto; padding: clamp(1.5rem, 5vw, 3rem) 0; }
     header { margin-bottom: 1.5rem; }
-    .model { font: 600 .78rem system-ui; color: #a6e8bb; letter-spacing: .08em; }
+    .model { display: inline-block; padding: .32rem .62rem; border-radius: 2rem; background: #f8c1dd;
+             font: 700 .78rem system-ui; color: #6e164b; letter-spacing: .08em; }
     h1 { font-size: clamp(1.65rem, 6vw, 2.65rem); margin: .45rem 0; }
-    p { color: #b7cac0; line-height: 1.65; margin: .5rem 0; }
+    p { color: #713f60; line-height: 1.65; margin: .5rem 0; }
+    .credit { color: #791451; font-size: .92rem; }
     .preview { display: grid; place-items: center; min-height: 12rem; overflow: hidden; margin: 1.25rem 0 1rem;
-               border: 1px solid #3f5e51; border-radius: 1rem; background: #192823; text-align: center; }
+               border: 1px solid #e9a9cb; border-radius: 1rem; background: #fff9fc; text-align: center; }
     .preview p { padding: 1rem; }
     .preview img { display: block; width: 100%; max-height: 60vh; object-fit: contain; }
+    .live-view { position: relative; width: 100%; background: #2b1326; }
+    .live-view video { display: block; width: 100%; max-height: 56vh; object-fit: contain; }
+    .live-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
     .controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: .65rem; }
-    button { font: inherit; font-weight: 650; border: 1px solid #547565; border-radius: .7rem;
-             padding: .7rem; min-height: 3rem; cursor: pointer; color: inherit; background: #263d34; }
-    button:first-child { color: #10251a; background: #a6e8bb; border-color: #a6e8bb; }
-    button:last-child { grid-column: 1 / -1; }
-    button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-    button:disabled { opacity: .55; cursor: default; }
+    button { font: inherit; font-weight: 650; border: 1px solid #e7a6c9; border-radius: .7rem;
+             padding: .7rem; min-height: 3rem; cursor: pointer; color: inherit; background: #ffe1f1; }
+    #live { grid-column: 1 / -1; color: #fff; background: #9d2367; border-color: #9d2367; }
+    button:focus-visible { outline: 2px solid #9d2367; outline-offset: 3px; }
     .hint { font-size: .9rem; }
     [hidden] { display: none !important; }
   </style>
@@ -34,19 +37,23 @@
     <header>
       <span class="model" dir="ltr">YOLOv3 TINY</span>
       <h1>تشخیص اشیا با دوربین</h1>
+      <p class="credit">ساختهٔ <strong>ندا جوادی</strong></p>
       <p>عکس بگیر یا دوربین رو روشن کن تا کادر اشیای شناسایی‌شده رو ببینی.</p>
     </header>
     <div class="preview">
       <p id="placeholder">نتیجهٔ تشخیص اینجا نمایش داده می‌شه.</p>
       <img id="result" alt="تصویر با کادر اشیای شناسایی‌شده" hidden>
-      <video id="video" autoplay playsinline muted hidden></video>
+      <div id="live-view" class="live-view" hidden>
+        <video id="video" aria-label="پیش‌نمایش دوربین" autoplay playsinline muted></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+      </div>
     </div>
     <div class="controls">
       <button id="take" type="button">عکس بگیر</button>
       <button id="choose" type="button">انتخاب از گالری</button>
       <button id="live" type="button">شروع دوربین زنده</button>
     </div>
-    <p id="hint" class="hint" hidden>روی شبکهٔ محلی از «عکس بگیر» استفاده کن. حالت زنده روی HTTPS فعال می‌شه.</p>
+    <p id="hint" class="hint" hidden></p>
     <p id="status" role="status" aria-live="polite"></p>
     <input id="photo" type="file" accept="image/*" capture="environment" hidden>
     <input id="gallery" type="file" accept="image/*" hidden>
@@ -57,33 +64,44 @@
     const choose = byId('choose');
     const live = byId('live');
     const video = byId('video');
+    const liveView = byId('live-view');
+    const overlay = byId('overlay');
+    const boxes = overlay.getContext('2d');
     const result = byId('result');
     const status = byId('status');
+    const hint = byId('hint');
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
-    const canStream = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
-    const number = new Intl.NumberFormat('fa');
+    const canStream = Boolean(navigator.mediaDevices?.getUserMedia);
+    const formatNumber = new Intl.NumberFormat('fa');
     let stream = null;
+    let opening = false;
     let cameraVersion = 0;
     let activeRequest = null;
     let nextFrame = null;
     let resultUrl = null;
 
-    if (!canStream) {
-      live.hidden = true;
-      byId('hint').hidden = false;
+    function cameraHint() {
+      return window.isSecureContext
+        ? 'این مرورگر دسترسی مستقیم به دوربین نداره. لینک رو در Chrome یا Safari باز کن یا عکس بگیر.'
+        : 'برای دوربین زنده، لینک HTTPS دمو رو باز کن. روی این آدرس می‌تونی با «عکس بگیر» از دوربین گوشی استفاده کنی.';
     }
 
-    function asJpeg(image, width, height) {
-      const scale = Math.min(1, 768 / Math.max(width, height));
+    if (!window.isSecureContext || !canStream) {
+      hint.textContent = cameraHint();
+      hint.hidden = false;
+    }
+
+    function asJpeg(image, width, height, maxEdge = 768, quality = .83) {
+      const scale = Math.min(1, maxEdge / Math.max(width, height));
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
       return new Promise((resolve, reject) => canvas.toBlob(
-        (blob) => blob ? resolve(blob) : reject(new Error('آماده کردن تصویر ممکن نبود.')), 'image/jpeg', .83));
+        (blob) => blob ? resolve(blob) : reject(new Error('آماده کردن تصویر ممکن نبود.')), 'image/jpeg', quality));
     }
 
-    async function sendFrame(blob, signal) {
+    async function sendPhoto(blob, signal) {
       const response = await fetch('/detect', {method: 'POST', body: blob, signal});
       if (!response.ok) throw new Error('تشخیص انجام نشد. یک عکس دیگه امتحان کن.');
       const image = await response.blob();
@@ -94,44 +112,99 @@
       result.hidden = false;
       byId('placeholder').hidden = true;
       const count = Number(response.headers.get('X-Detections'));
-      status.textContent = count ? `${number.format(count)} شیء شناسایی شد.` : 'شیئی پیدا نشد. نور یا زاویه رو عوض کن.';
+      status.textContent = count ? `${formatNumber.format(count)} شیء شناسایی شد.` : 'شیئی پیدا نشد. نور یا زاویه رو عوض کن.';
+    }
+
+    function showDetections(detections) {
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (overlay.width !== width) overlay.width = width;
+      if (overlay.height !== height) overlay.height = height;
+      boxes.clearRect(0, 0, width, height);
+      const fontSize = Math.max(15, Math.round(width / 31));
+      boxes.font = `bold ${fontSize}px system-ui`;
+      boxes.lineWidth = Math.max(2, width / 240);
+      for (const detection of detections) {
+        const [left, top, boxWidth, boxHeight] = detection.box;
+        const boxLeft = left * width;
+        const boxTop = top * height;
+        const label = `${detection.label} ${detection.confidence}%`;
+        const labelWidth = boxes.measureText(label).width + 8;
+        const labelLeft = Math.max(0, Math.min(boxLeft, width - labelWidth));
+        const labelTop = Math.max(0, boxTop - fontSize - 6);
+        boxes.strokeStyle = '#ff83c4';
+        boxes.strokeRect(boxLeft, boxTop, boxWidth * width, boxHeight * height);
+        boxes.fillStyle = '#ffb3d9';
+        boxes.fillRect(labelLeft, labelTop, labelWidth, fontSize + 6);
+        boxes.fillStyle = '#451735';
+        boxes.fillText(label, labelLeft + 4, labelTop + fontSize);
+      }
+      const count = detections.length;
+      const message = count ? `دوربین روشنه · ${formatNumber.format(count)} شیء شناسایی شد` : 'دوربین روشنه · در حال جست‌وجوی اشیا';
+      if (status.textContent !== message) status.textContent = message;
     }
 
     function stopCamera() {
       cameraVersion += 1;
       clearTimeout(nextFrame);
       activeRequest?.abort();
+      activeRequest = null;
       stream?.getTracks().forEach((track) => track.stop());
       stream = null;
+      opening = false;
       video.srcObject = null;
+      liveView.hidden = true;
+      result.hidden = !resultUrl;
+      byId('placeholder').hidden = Boolean(resultUrl);
       live.textContent = 'شروع دوربین زنده';
     }
 
     async function processLive(version) {
       if (!stream || version !== cameraVersion) return;
+      const started = performance.now();
       const controller = new AbortController();
       activeRequest = controller;
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let delay = 0;
       try {
-        if (video.readyState >= 2) {
-          const blob = await asJpeg(video, video.videoWidth, video.videoHeight);
-          if (!controller.signal.aborted) await sendFrame(blob, controller.signal);
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          const blob = await asJpeg(video, video.videoWidth, video.videoHeight, 384, .66);
+          if (controller.signal.aborted) return;
+          const response = await fetch('/detect?mode=live', {method: 'POST', body: blob, signal: controller.signal});
+          if (!response.ok) throw new Error('Live detection failed');
+          const {detections} = await response.json();
+          if (version === cameraVersion && !controller.signal.aborted) showDetections(detections);
         }
-        if (version === cameraVersion) nextFrame = setTimeout(() => processLive(version), 250);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        stopCamera();
-        status.textContent = error.message;
+      } catch {
+        if (version !== cameraVersion) return;
+        boxes.clearRect(0, 0, overlay.width, overlay.height);
+        status.textContent = 'دوربین روشنه؛ تشخیص موقتاً قطع شده. دوباره امتحان می‌کنم…';
+        delay = 700;
+      } finally {
+        clearTimeout(timeout);
+        if (activeRequest === controller) activeRequest = null;
+        if (version === cameraVersion && stream) {
+          nextFrame = setTimeout(() => processLive(version), Math.max(delay, 220 - (performance.now() - started)));
+        }
       }
     }
 
     live.addEventListener('click', async () => {
-      if (stream) {
+      if (stream || opening) {
         stopCamera();
         status.textContent = 'دوربین خاموش شد.';
         return;
       }
-      const version = ++cameraVersion;
-      live.disabled = true;
+      if (!window.isSecureContext || !canStream) {
+        hint.textContent = cameraHint();
+        hint.hidden = false;
+        status.textContent = 'برای ادامه می‌تونی عکس بگیری.';
+        return;
+      }
+      stopCamera();
+      const version = cameraVersion;
+      opening = true;
+      live.textContent = 'لغو باز کردن دوربین';
       status.textContent = 'در حال باز کردن دوربین…';
       try {
         const camera = await navigator.mediaDevices.getUserMedia({audio: false,
@@ -141,18 +214,33 @@
           return;
         }
         stream = camera;
+        opening = false;
+        stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+          if (version !== cameraVersion) return;
+          stopCamera();
+          status.textContent = 'ارتباط با دوربین قطع شد. دوباره «شروع دوربین زنده» رو بزن.';
+        });
+        result.hidden = true;
+        byId('placeholder').hidden = true;
+        boxes.clearRect(0, 0, overlay.width, overlay.height);
+        liveView.hidden = false;
+        video.muted = true;
         video.srcObject = camera;
+        live.textContent = 'توقف دوربین زنده';
         await video.play();
         if (version !== cameraVersion) return;
-        live.textContent = 'توقف دوربین زنده';
+        status.textContent = 'دوربین روشنه · در حال جست‌وجوی اشیا';
         processLive(version);
-      } catch {
+      } catch (error) {
         if (version === cameraVersion) {
           stopCamera();
-          status.textContent = 'دوربین باز نشد. دسترسی دوربین رو بررسی کن یا عکس انتخاب کن.';
+          const reasons = {
+            NotAllowedError: 'دسترسی به دوربین داده نشده. از تنظیمات همین سایت اجازه بده و دوباره امتحان کن.',
+            NotFoundError: 'مرورگر دوربینی پیدا نکرد. می‌تونی از گالری عکس انتخاب کنی.',
+            NotReadableError: 'دوربین باز نشد. اگه برنامهٔ دیگه‌ای ازش استفاده می‌کنه، اول اون رو ببند.'
+          };
+          status.textContent = reasons[error.name] || 'دوربین باز نشد. لینک رو در Chrome یا Safari باز کن یا عکس بگیر.';
         }
-      } finally {
-        live.disabled = false;
       }
     });
 
@@ -171,10 +259,11 @@
         try { await image.decode(); } catch { throw new Error('این عکس باز نشد. یک عکس JPEG یا PNG انتخاب کن.'); }
         if (controller.signal.aborted) return;
         const blob = await asJpeg(image, image.naturalWidth, image.naturalHeight);
-        if (!controller.signal.aborted) await sendFrame(blob, controller.signal);
+        if (!controller.signal.aborted) await sendPhoto(blob, controller.signal);
       } catch (error) {
         if (!controller.signal.aborted) status.textContent = error.message;
       } finally {
+        if (activeRequest === controller) activeRequest = null;
         URL.revokeObjectURL(fileUrl);
       }
     }
@@ -184,6 +273,9 @@
     byId('photo').addEventListener('change', (event) => processFile(event.target));
     byId('gallery').addEventListener('change', (event) => processFile(event.target));
     window.addEventListener('pagehide', stopCamera);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && (stream || opening)) stopCamera();
+    });
   </script>
 </body>
 </html>
